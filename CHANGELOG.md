@@ -84,6 +84,10 @@ will reject the change.
 
 ### Unreleased
 
+### 0.0.1 - 2026-09-30
+
+- Fix pre-existing build breakage: restore missing `[features]` table header in `marketplace/Cargo.toml` so the `testutils` feature is correctly declared.
+
 ### 0.2.0 - 2026-08-29
 
 - Initial tracked release for this contract. On-chain `version()` returns `0.2.0`
@@ -95,7 +99,61 @@ will reject the change.
 
 ### Unreleased
 
+- Add `migrate_quorum_threshold` so a multi-owner grant's owner set and
+  signature threshold can be reconfigured without revoking and re-granting it
+  (issue #371). Widening an enterprise grant from 2-of-3 to 3-of-5 previously
+  reset the historical `spent` allowance and stranded every live spend nonce.
+  The new `migrate_quorum_threshold` entrypoint takes an
+  `UpdateQuorumThresholdProposal` and writes only `owners` and `threshold`, so
+  `limit_total`, `spent`, `limit_per_tx`, `allowed_merchants`, `status`,
+  `expires_at_ledger` and `created_at` all carry over; the `RelayerNonce`,
+  `ChannelNonce` and `ExecutionEpoch` sequences and the rolling-window state
+  live under separate `(primary_owner, delegate)` keys and are left untouched.
+  Authorization is checked against the quorum **already in force** — each
+  distinct current owner listed in `signers` must produce a `require_auth`
+  frame, and at least the current threshold must be present — so a grant cannot
+  be reconfigured, or downgraded, by fewer owners than it takes to spend from
+  it. Duplicate signers are collapsed so a padded list cannot manufacture
+  quorum, `new_owners[0]` must remain the primary owner so the record and its
+  derived state are never relocated, and the self-delegation guard from
+  `grant_multi_owner` is mirrored so a migration cannot become a back door
+  around it. Emits `QuorumThresholdMigratedEvent`. Adds no new error codes.
+- Fix pre-existing build breakage: remove the `delego-identity` and
+  `delego-merchant` path dependencies from `tests/Cargo.toml` (neither crate
+  exists, so the workspace manifest failed to load and nothing compiled),
+  restore the `get_permission` getter that commit d1557b3 dropped (it is still
+  called from the permission and cross-contract suites and documented in
+  `permissions/README.md` and `docs/architecture/contracts.md`), and collapse
+  four mutually contradictory `PERMISSION_ERROR_CODES.len()` assertions in
+  `error_code_tests` to the actual count of 38.
+
 - Add `invalidate_nonce_range` entrypoint to bulk-invalidate all relayer nonces up to and including a given nonce for a compromised agent key recovery flow (issue #335). Owner-authorized; emits `NonceBatchInvalidatedEvent` and writes an audit log entry.
+- Added an asynchronous multi-signature spend approval queue (issue #377).
+  `execute_spend_multi` requires every co-signer to sign in one transaction, so
+  an enterprise approval that takes hours is impossible to submit. The new
+  `propose_spend` / `approve_spend_proposal` pair splits the same quorum across
+  time instead: the delegate queues a `PendingSpendProposal`, each registered
+  owner co-signs in a transaction of its own, and the spend settles
+  automatically inside the approval that reaches the grant's `threshold` —
+  no separate execution step, and the existing `MultiOwnerSpendEvent` is
+  emitted so indexers need no new path. The co-signing window is the new
+  `SPEND_PROPOSAL_TTL_LEDGERS` (17,280 ledgers, ~24 hours), and each delegate
+  may hold at most `MAX_PENDING_SPEND_PROPOSALS` (5) live proposals. The grant
+  is re-validated at every co-signature, so a proposal queued before the grant
+  was paused, expired, re-whitelisted or partly drained by other spends cannot
+  settle through it, and `approvals` only ever holds distinct registered owners
+  so no co-signer can sign twice to manufacture a quorum. `approve_spend_proposal`
+  takes the co-signer as an explicit argument and requires its auth, because
+  `soroban-sdk` exposes no invoker to read the signer from.
+  `cancel_spend_proposal` (delegate or any grant owner) withdraws an unsettled
+  proposal, and `get_spend_proposal` / `get_spend_proposals` expose the queue.
+  New errors: `ProposalNotFound` (2418), `ProposalAlreadyExecuted` (2419),
+  `ProposalExpired` (2420), `ProposalAlreadyApproved` (2421),
+  `NoMultiOwnerGrant` (2422), `AmbiguousMultiOwnerGrant` (2423) and
+  `TooManyPendingProposals` (2424). The queue stores proposals under new
+  `DataKey` slots, so existing grant records are unchanged; the new
+  `("perm", "mgrant")` bookkeeping only adds a delegate→owner index used to
+  resolve which grant a queued spend draws on.
 - Added function-restricted permission grants (issue #369). A new
   `ScopedPermissionConfig { target_contract, allowed_function_symbols }` limits
   a delegation to one contract and an explicit list of entrypoints, so an owner
